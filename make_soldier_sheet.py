@@ -1,4 +1,5 @@
-"""Draws assets/soldier_walk.png: an 8-frame, top-view walk cycle.
+"""Draws assets/soldier_walk.png: an 8-frame, top-view walk cycle, followed by
+one frame of the soldier lying dead.
 
 Each frame is FRAME x FRAME pixels, laid out left to right, on a transparent
 background. The soldier faces right (+x) and is centered on the frame, so
@@ -37,6 +38,8 @@ RUST_DK = (84, 46, 28)
 RUST = (134, 70, 34)
 RUST_LT = (172, 98, 48)
 GRIME = (58, 50, 42)
+BLOOD_DK = (68, 34, 28)
+BLOOD = (88, 38, 32)
 BARE = (168, 162, 148)     # metal showing through scratched paint
 
 
@@ -200,11 +203,55 @@ def draw_frame(i):
     return c.finish()
 
 
+def draw_fallen():
+    c = Canvas()
+    for x, y, r in ((-6, 4, 13), (5, -9, 10), (12, 8, 8), (-17, -6, 6)):
+        c.shape([(x, y)], r, BLOOD_DK, 0)
+    for x, y, r in ((-6, 4, 9), (5, -9, 6), (12, 8, 5)):
+        c.shape([(x, y)], r, BLOOD, 0)
+
+    # Legs sprawled out behind
+    for hip, knee, toe in (((-10, -6), (-21, -13), (-31, -11)),
+                           ((-10, 6), (-22, 9), (-30, 17))):
+        c.shape([hip, knee], 4.4, SUIT)
+        c.shape([knee, toe], 4, SUIT_LT)
+        c.shape([toe, (toe[0] - 4, toe[1])], 4.2, BOOT)
+
+    c.box(-16, -8, -5, 8, 3, ARMOR_DK, rot=0.3)
+    c.box(-10, -14, 9, 14, 7, ARMOR_DK, rot=0.2)
+    c.box(-7, -10, 6, 10, 5, ARMOR, 0, rot=0.2)
+
+    # Arms flung wide, with the gun just out of reach
+    draw_arm(c, (3, -15), (12, -23), (24, -24))
+    draw_arm(c, (-2, 16), (6, 26), (17, 25))
+    c.shape([(25, -24)], 3.2, SUIT_LT)
+    c.shape([(18, 25)], 3.2, SUIT_LT)
+    c.shape([(20, 12), (31, 5)], 3.2, GUN)
+    c.shape([(31, 5), (39, 0)], 1.4, GUN_LT)
+    c.shape([(23, 10), (29, 6.3)], 1.1, OUTLINE, 0)     # cell gone dark
+
+    for x, y in ((3, -16), (-3, 17)):
+        c.shape([(x - 2, y), (x + 2, y)], 5.5, ARMOR)
+        c.shape([(x - 1, y), (x + 1, y)], 3.2, ARMOR_LT, 0)
+    c.rust(1, -17, 2.4, 21)
+    c.rust(-4, 18, 2.2, 23)
+
+    # Helmet, turned to one side, with a dark visor
+    c.shape([(10, 3), (12, 4)], 9.6, ARMOR)
+    c.shape([(14, 9), (18, 7), (19, 3)], 2.2, SUIT, 1)
+    c.shape([(8, 1), (10, 2)], 5.6, ARMOR_LT, 0)
+    c.rust(6, 0, 2.5, 31)
+    c.scratch(9, -2, 13, 0)
+    return c.finish()
+
+
 def main():
-    sheet = pygame.Surface((FRAME * FRAMES, FRAME), pygame.SRCALPHA)
+    sheet = pygame.Surface((FRAME * (FRAMES + 1), FRAME), pygame.SRCALPHA)
     for i in range(FRAMES):
         sheet.blit(draw_frame(i), (i * FRAME, 0),
                    special_flags=pygame.BLEND_RGBA_ADD)
+    sheet.blit(draw_fallen(), (FRAMES * FRAME, 0),
+               special_flags=pygame.BLEND_RGBA_ADD)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     pygame.image.save(sheet, OUT)
     print(f"Wrote {OUT} ({sheet.get_width()}x{sheet.get_height()})")

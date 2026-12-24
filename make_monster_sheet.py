@@ -1,11 +1,13 @@
 """Draws assets/monster.png: a blobby one-eyed alien, in the spirit of
 Commander Keen but seen from above and in muted colors.
 
-Twelve frames, laid out left to right on a transparent background:
+Fourteen frames, laid out left to right on a transparent background:
     0-7   walk cycle, on two feet
     8     hurt
     9-10  dying
     11    remains
+    12    rearing back to attack
+    13    biting
 
 It's chunky pixel art, drawn on a small canvas and scaled up without
 smoothing. The monster faces right (+x) and is centered on the frame, so
@@ -22,7 +24,7 @@ ART = 48        # art pixels per frame side
 PIXEL_SIZE = 2  # output pixels per art pixel
 MID = ART // 2
 WALK_FRAMES = 8
-FRAMES = WALK_FRAMES + 4
+FRAMES = WALK_FRAMES + 6
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                    "assets", "monster.png")
 
@@ -139,6 +141,27 @@ def draw_hurt(c):
     draw_eye(c, 2, "hurt")
 
 
+def draw_windup(c):
+    for side in (-1, 1):
+        draw_foot(c, 3, side * 8)
+        draw_arm(c, -5, side * 14, -2)
+    draw_horns(c, -9)
+    draw_mouth(c, 8, 3)
+    draw_body(c, 19, 26, -4)
+    draw_eye(c, 0)
+
+
+def draw_bite(c):
+    for side in (-1, 1):
+        draw_foot(c, -7, side * 7)
+    draw_horns(c, -4)
+    draw_mouth(c, 15, 5)
+    for side in (-1, 1):
+        draw_arm(c, 7, side * 12, 7)
+    draw_body(c, 24, 22, 1)
+    draw_eye(c, 6)
+
+
 def draw_slime(c, spots):
     for x, y, r in spots:
         blob(c, x, y, r * 2 + 2, r * 2 + 1, SLIME_DK, False)
@@ -182,10 +205,14 @@ def draw_frame(i):
         draw_walk(c, i)
     elif i == WALK_FRAMES:
         draw_hurt(c)
-    elif i < FRAMES - 1:
+    elif i < WALK_FRAMES + 3:
         draw_dying(c, i - WALK_FRAMES - 1)
-    else:
+    elif i == WALK_FRAMES + 3:
         draw_remains(c)
+    elif i == WALK_FRAMES + 4:
+        draw_windup(c)
+    else:
+        draw_bite(c)
     return pygame.transform.scale_by(c, PIXEL_SIZE)
 
 
