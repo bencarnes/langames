@@ -1,9 +1,38 @@
+"""
+monster_shooter.py - a top-down shooter for everyone on the LAN.
+Requires pygame-ce:  pip install pygame-ce
+
+Everyone on the LAN who runs this shows up in the same arena.
+
+    python monster_shooter.py --name alice
+
+Controls
+    Up / Down or W / S      walk forward / back
+    Left / Right or A / D   turn   (hold Shift to sidestep)
+    Space                   shoot  (hold for automatic fire)
+    Esc                     quit
+
+Networking model (built on lan_peers.py, stdlib only):
+  * Each player is authoritative for its own soldier and broadcasts its
+    position every update. Everyone else just draws a copy.
+  * A shot is broadcast once, when it's fired. Bullets fly the same way
+    everywhere, so every peer simulates its own copy.
+"""
+
+import argparse
+import getpass
 import math
 import os
+import random
 
 import pygame
 
+from lan_peers import LanNode
+
+APP_ID = "monster-shooter-lan-v1"
+
 FPS = 60
+NAME_COLOR = (235, 230, 215)
 GROUND_COLOR = (112, 100, 84)
 SOLDIER_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "assets", "soldier_walk.png")
@@ -57,27 +86,52 @@ def make_pixel_art(rows):
     return pygame.transform.scale_by(image, PIXEL_SIZE)
 
 
-class Player:
+class Soldier:
+    """What the local player and the other players have in common."""
     FRAME_SIZE = 96         # each frame of the spritesheet is 96x96
     FRAME_COUNT = 8
-    PIXELS_PER_FRAME = 10   # distance walked per animation frame
-    RADIUS = 28             # keeps the body inside the window
-    MUZZLE = (45, 9)        # tip of the gun: forward, right of center
 
-    def __init__(self, sprites):
+    def __init__(self, sprites, x=0, y=0):
         self.sprites = sprites      # the game's sprites; shots are added here
-        self.x = 400
-        self.y = 300
+        self.x = x
+        self.y = y
         self.angle = 0      # degrees, counterclockwise; 0 faces right
-        self.speed = 5      # pixels per update
-        self.turn_speed = 4 # degrees per update
 
-        # Needs the display to exist, so create the Player after set_mode()
+        # Needs the display to exist, so create soldiers after set_mode()
         sheet = pygame.image.load(SOLDIER_SHEET).convert_alpha()
         size = self.FRAME_SIZE
         self.frames = [sheet.subsurface((i * size, 0, size, size))
                        for i in range(self.FRAME_COUNT)]
         self.anim = 0.0     # position in the walk cycle, in frames
+
+    def add_bullet(self, x, y, angle):
+        # Goes first, so it's drawn under the gun and slides out of the barrel
+        self.sprites.insert(0, Bullet(self.sprites, x, y, angle))
+
+    def draw(self, screen):
+        frame = self.frames[int(self.anim) % self.FRAME_COUNT]
+        image = pygame.transform.rotate(frame, self.angle)
+        # Rotating changes the image size, so re-center it on the soldier
+        screen.blit(image, image.get_rect(center=(self.x, self.y)))
+
+
+class Player(Soldier):
+    """The soldier controlled by this computer's keyboard."""
+    PIXELS_PER_FRAME = 10   # distance walked per animation frame
+    RADIUS = 28             # keeps the body inside the window
+    MUZZLE = (45, 9)        # tip of the gun: forward, right of center
+    FIRE_INTERVAL = 9       # updates between shots while space is held
+
+    def __init__(self, sprites, node):
+        # Start somewhere random, so players don't appear on top of each other
+        width, height = pygame.display.get_surface().get_size()
+        super().__init__(sprites,
+                         random.randint(self.RADIUS, width - self.RADIUS),
+                         random.randint(self.RADIUS, height - self.RADIUS))
+        self.node = node    # tells the other players what we do
+        self.speed = 5      # pixels per update
+        self.turn_speed = 4 # degrees per update
+        self.cooldown = 0   # updates until automatic fire shoots again
 
     def update(self):
         keys = pygame.key.get_pressed()
@@ -117,21 +171,75 @@ class Player:
         else:
             self.anim = 0.0     # frame 0 is the standing pose
 
-        # One shot per press, like Keen; holding space doesn't repeat
-        if pygame.key.get_just_pressed()[pygame.K_SPACE]:
+        # Each press shoots right away; holding space keeps shooting
+        self.cooldown = max(0, self.cooldown - 1)
+        pressed = pygame.key.get_just_pressed()[pygame.K_SPACE]
+        if pressed or (keys[pygame.K_SPACE] and self.cooldown == 0):
             self.shoot()
+            self.cooldown = self.FIRE_INTERVAL
+
+        self.node.broadcast({"t": "state", "x": self.x, "y": self.y,
+                             "angle": self.angle, "anim": self.anim})
 
     def shoot(self):
         muzzle = pygame.Vector2(self.MUZZLE).rotate(-self.angle)
-        # Goes first, so it's drawn under the gun and slides out of the barrel
-        self.sprites.insert(0, Bullet(self.sprites, self.x + muzzle.x,
-                                      self.y + muzzle.y, self.angle))
+        x, y = self.x + muzzle.x, self.y + muzzle.y
+        self.add_bullet(x, y, self.angle)
+        self.node.broadcast({"t": "shot", "x": x, "y": y, "angle": self.angle})
+
+
+class RemotePlayer(Soldier):
+    """Another player's soldier, moved by the messages they send."""
+    NAME_OFFSET = 52        # how far above the soldier the name goes
+
+    def __init__(self, sprites, name):
+        super().__init__(sprites)
+        font = pygame.font.SysFont("consolas", 14, bold=True)
+        self.label = font.render(name, True, NAME_COLOR)
+
+    def handle_message(self, data):
+        kind = data.get("t")
+        if kind == "state":
+            self.x, self.y = data["x"], data["y"]
+            self.angle, self.anim = data["angle"], data["anim"]
+            # Not shown until now, because we didn't know where they were
+            if self not in self.sprites:
+                self.sprites.append(self)
+        elif kind == "shot":
+            self.add_bullet(data["x"], data["y"], data["angle"])
+
+    def leave(self):
+        if self in self.sprites:
+            self.sprites.remove(self)
+
+    def update(self):
+        pass    # handle_message() does the moving
 
     def draw(self, screen):
-        frame = self.frames[int(self.anim) % self.FRAME_COUNT]
-        image = pygame.transform.rotate(frame, self.angle)
-        # Rotating changes the image size, so re-center it on the player
-        screen.blit(image, image.get_rect(center=(self.x, self.y)))
+        super().draw(screen)
+        center = (self.x, self.y - self.NAME_OFFSET)
+        screen.blit(self.label, self.label.get_rect(center=center))
+
+
+class RemotePlayers:
+    """Adds, updates and removes the other players as network events arrive."""
+
+    def __init__(self, sprites, node):
+        self.sprites = sprites
+        self.node = node
+        self.players = {}   # peer id -> RemotePlayer
+
+    def handle_network(self):
+        for event in self.node.poll():
+            peer = event.peer
+            if event.kind == "joined":
+                self.players[peer.id] = RemotePlayer(self.sprites, peer.name)
+            elif peer.id not in self.players:
+                continue    # a late message from someone who already left
+            elif event.kind == "left":
+                self.players.pop(peer.id).leave()
+            elif event.kind == "message":
+                self.players[peer.id].handle_message(event.data or {})
 
 
 class Bullet:
@@ -208,30 +316,49 @@ class Zap:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="LAN Monster Shooter (pygame-ce)")
+    try:
+        default_name = getpass.getuser()
+    except Exception:
+        default_name = f"player-{random.randint(100, 999)}"
+    parser.add_argument("--name", default=default_name)
+    args = parser.parse_args()
+
     pygame.init()
 
     screen = pygame.display.set_mode((800, 600))
-    pygame.display.set_caption("Monster Shooter")
+    pygame.display.set_caption(f"Monster Shooter - {args.name}")
     clock = pygame.time.Clock()
+
+    node = LanNode(args.name, app_id=APP_ID).start()
     sprites = []    # drawn in order, so later sprites appear on top
-    sprites.append(Player(sprites))
+    sprites.append(Player(sprites, node))
+    remote_players = RemotePlayers(sprites, node)
 
-    running = True
-    while running:
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
+    try:
+        running = True
+        while running:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    running = False
 
-        # Loop over a copy, since updates can add and remove sprites
-        for sprite in list(sprites):
-            sprite.update()
+            remote_players.handle_network()
 
-        screen.fill(GROUND_COLOR)
-        for sprite in sprites:
-            sprite.draw(screen)
-        pygame.display.flip()
-        clock.tick(FPS)
+            # Loop over a copy, since updates can add and remove sprites
+            for sprite in list(sprites):
+                sprite.update()
 
-    pygame.quit()
+            screen.fill(GROUND_COLOR)
+            for sprite in sprites:
+                sprite.draw(screen)
+            pygame.display.flip()
+            clock.tick(FPS)
+    finally:
+        node.stop()     # tells the other players we left
+        pygame.quit()
 
-main()
+
+if __name__ == "__main__":
+    main()
