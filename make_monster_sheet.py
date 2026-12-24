@@ -22,7 +22,6 @@ import pygame
 
 ART = 48        # art pixels per frame side
 PIXEL_SIZE = 2  # output pixels per art pixel
-MID = ART // 2
 WALK_FRAMES = 8
 FRAMES = WALK_FRAMES + 6
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -48,19 +47,22 @@ SLIME_LT = (116, 134, 64)
 def blob(c, x, y, w, h, color, outline=True):
     """Ellipse centered on (x, y), measured from the middle of the frame."""
     rect = pygame.Rect(0, 0, round(w), round(h))
-    rect.center = (round(MID + x), round(MID + y))
+    mid = c.get_width() // 2
+    rect.center = (round(mid + x), round(mid + y))
     if outline:
         pygame.draw.ellipse(c, OUTLINE, rect.inflate(2, 2))
     pygame.draw.ellipse(c, color, rect)
 
 
 def line(c, a, b, color, width=1):
-    pygame.draw.line(c, color, (round(MID + a[0]), round(MID + a[1])),
-                     (round(MID + b[0]), round(MID + b[1])), width)
+    mid = c.get_width() // 2
+    pygame.draw.line(c, color, (round(mid + a[0]), round(mid + a[1])),
+                     (round(mid + b[0]), round(mid + b[1])), width)
 
 
 def dot(c, x, y, color):
-    c.set_at((round(MID + x), round(MID + y)), color)
+    mid = c.get_width() // 2
+    c.set_at((round(mid + x), round(mid + y)), color)
 
 
 def draw_foot(c, x, y):

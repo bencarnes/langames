@@ -45,8 +45,14 @@ BAR_LOW = (164, 62, 44)
 GROUND_COLOR = (112, 100, 84)
 SOLDIER_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "assets", "soldier_walk.png")
-MONSTER_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "assets", "monster.png")
+BLOB_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "assets", "monster.png")
+CRAB_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "assets", "crab.png")
+SQUIGGLE_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "assets", "squiggle.png")
+BIGFOOT_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "assets", "bigfoot.png")
 
 # Impact art, in the chunky 16-color EGA style of Commander Keen
 PIXEL_SIZE = 3      # screen pixels per art pixel
@@ -97,11 +103,28 @@ def make_pixel_art(rows):
     return pygame.transform.scale_by(image, PIXEL_SIZE)
 
 
+def push_out(pos, radius, other_pos, other_radius):
+    """How far to move a circle at pos so it stops overlapping the other one."""
+    apart = pygame.Vector2(pos) - other_pos
+    overlap = radius + other_radius - apart.length()
+    if overlap <= 0:
+        return pygame.Vector2()
+    if not apart:       # exactly on top of each other, so any way out will do
+        apart = pygame.Vector2(1, 0).rotate(random.uniform(0, 360))
+    return apart.normalize() * overlap
+
+
+def is_solid(sprite):
+    """Whether it blocks the way: living players and monsters do."""
+    return isinstance(sprite, (Soldier, Monster)) and sprite.is_alive()
+
+
 class Soldier:
     """What the local player and the other players have in common."""
     FRAME_SIZE = 96         # each frame of the spritesheet is 96x96
     FRAME_COUNT = 8         # in the walk cycle; the fallen frame comes after
     HEALTH = 100
+    BODY_RADIUS = 24        # keeps players and monsters from overlapping
     HURT_UPDATES = 8        # how long a hurt soldier flashes red
     BAR_SIZE = (40, 5)
     BAR_OFFSET = 40         # how far above the soldier the health bar goes
@@ -120,6 +143,9 @@ class Soldier:
         self.anim = 0.0     # position in the walk cycle, in frames
         self.health = self.HEALTH
         self.hurt = 0       # updates left to flash red
+
+    def get_pos(self):
+        return pygame.Vector2(self.x, self.y)
 
     def is_alive(self):
         return self.health > 0
@@ -240,9 +266,9 @@ class Player(Soldier):
         move.rotate_ip(-self.angle)
 
         old_x, old_y = self.x, self.y
-        width, height = pygame.display.get_surface().get_size()
-        self.x = pygame.math.clamp(self.x + move.x, self.RADIUS, width - self.RADIUS)
-        self.y = pygame.math.clamp(self.y + move.y, self.RADIUS, height - self.RADIUS)
+        self.x += move.x
+        self.y += move.y
+        self.stay_clear()
 
         # Animate by the distance actually covered, so the feet match the ground
         walked = math.hypot(self.x - old_x, self.y - old_y)
@@ -260,6 +286,20 @@ class Player(Soldier):
         if pressed or (keys[pygame.K_SPACE] and self.cooldown == 0):
             self.shoot()
             self.cooldown = self.FIRE_INTERVAL
+
+    def stay_clear(self):
+        """Move out of walls, monsters and other players."""
+        width, height = pygame.display.get_surface().get_size()
+        for _ in range(3):      # getting out of one can push us into another
+            for other in self.sprites:
+                if other is self or not is_solid(other):
+                    continue
+                push = push_out((self.x, self.y), self.BODY_RADIUS,
+                                other.get_pos(), other.BODY_RADIUS)
+                self.x += push.x
+                self.y += push.y
+            self.x = pygame.math.clamp(self.x, self.RADIUS, width - self.RADIUS)
+            self.y = pygame.math.clamp(self.y, self.RADIUS, height - self.RADIUS)
 
     def shoot(self):
         muzzle = pygame.Vector2(self.MUZZLE).rotate(-self.angle)
@@ -344,9 +384,11 @@ class Monster:
     """Chases and bites the nearest player until it's shot dead, then lies there.
 
     Only the host's copy thinks for itself; the others follow the host's
-    messages.
+    messages. This is what every kind of monster has in common. Each kind is a
+    subclass with its own spritesheet, all with their frames in the same order.
     """
-    FRAME_SIZE = 96
+    KIND = None             # names the kind in network messages
+    SHEET = None
     WALK_FRAMES = 8         # then one hurt frame, two dying, and the remains
     HURT_FRAME = 8
     DYING_FRAME = 9
@@ -358,12 +400,16 @@ class Monster:
     TURN_SPEED = 6          # degrees per update
     PIXELS_PER_FRAME = 6    # distance walked per animation frame
     RADIUS = 22             # how close a bullet has to come to hit
-    REACH = 44              # stops this far from a player, and attacks
-    BITE_REACH = 54         # the bite misses a player who gets farther away
+    BODY_RADIUS = 26        # keeps players and monsters from overlapping
+    # REACH has to be more than both body radiuses, or it never gets to attack
+    REACH = 52              # stops this far from a player, and attacks
+    BITE_REACH = 62         # the bite misses a player who gets farther away
     BITE_DAMAGE = 10
     WINDUP_UPDATES = 18     # rears back this long, then bites
     BITE_UPDATES = 10       # how long the bite frame shows
     ATTACK_UPDATES = 48     # from the start of one attack to the next
+    SPAWN_WEIGHT = 3        # how common it is, compared to the other kinds
+    SPAWN_MARGIN = 50       # how far outside the window it starts
     HURT_UPDATES = 6        # how long the hurt frame shows
     DYING_UPDATES = 8       # how long each dying frame shows
 
@@ -380,6 +426,9 @@ class Monster:
         self.attack = 0     # updates since the attack began, or 0 if not attacking
         self.image = None   # the rotated frame, kept until it changes
         self.image_key = None
+
+    def get_pos(self):
+        return self.pos
 
     def is_alive(self):
         return self.health > 0
@@ -406,6 +455,7 @@ class Monster:
             return
         if self.is_alive():
             self.hunt()
+            self.stay_clear()
         elif not self.is_remains():
             self.dying += 1
 
@@ -426,11 +476,30 @@ class Monster:
 
         # Attacks run their course, so players can dodge during the windup
         self.attack += 1
-        if (self.attack == self.WINDUP_UPDATES and target
-                and to_target.length() <= self.BITE_REACH):
-            target.take_damage(self.BITE_DAMAGE)
+        if self.attack == self.WINDUP_UPDATES:
+            self.strike(soldiers, target)
         elif self.attack >= self.ATTACK_UPDATES:
             self.attack = 0
+
+    def stay_clear(self):
+        """Move out of other monsters and players."""
+        for other in self.monsters.monsters.values():
+            if other is not self and other.is_alive():
+                push = push_out(self.pos, self.BODY_RADIUS, other.pos, other.BODY_RADIUS)
+                # Both give way, but the smaller one more
+                mine, theirs = self.BODY_RADIUS ** 2, other.BODY_RADIUS ** 2
+                self.pos += push * (theirs / (mine + theirs))
+                other.pos -= push * (mine / (mine + theirs))
+        # Players last, since they matter most. Only their own computer can
+        # move them, so the monster is the one to give way
+        for other in self.sprites:
+            if isinstance(other, Soldier) and other.is_alive():
+                self.pos += push_out(self.pos, self.BODY_RADIUS,
+                                     other.get_pos(), other.BODY_RADIUS)
+
+    def strike(self, soldiers, target):
+        if target and self.pos.distance_to((target.x, target.y)) <= self.BITE_REACH:
+            target.take_damage(self.BITE_DAMAGE)
 
     def turn_toward(self, direction):
         if direction:
@@ -441,24 +510,28 @@ class Monster:
 
     def walk(self, to_target):
         # Head for the player, but lean away from monsters that are too close
-        move = to_target.normalize()
+        move = self.choose_direction(to_target)
         for other in self.monsters.monsters.values():
             away = self.pos - other.pos
-            if other is not self and other.is_alive() and 0 < away.length() < 2 * self.RADIUS:
-                move += away.normalize() * (1 - away.length() / (2 * self.RADIUS))
+            room = self.RADIUS + other.RADIUS
+            if other is not self and other.is_alive() and 0 < away.length() < room:
+                move += away.normalize() * (1 - away.length() / room)
         if move.length() > 1:
             move.normalize_ip()
         move *= self.SPEED
         self.pos += move
         self.anim = (self.anim + move.length() / self.PIXELS_PER_FRAME) % self.WALK_FRAMES
 
+    def choose_direction(self, to_target):
+        return to_target.normalize()
+
     def to_message(self):
-        return [self.id, round(self.pos.x, 1), round(self.pos.y, 1),
+        return [self.KIND, self.id, round(self.pos.x, 1), round(self.pos.y, 1),
                 round(self.angle, 1), self.health, round(self.anim, 2), self.dying,
                 self.attack]
 
     def follow_message(self, message):
-        (_, x, y, self.angle, health, self.anim, self.dying,
+        (_, _, x, y, self.angle, health, self.anim, self.dying,
          self.attack) = message
         self.pos.update(x, y)
         self.set_health(health)
@@ -468,19 +541,116 @@ class Monster:
             index = self.REMAINS_FRAME
         elif not self.is_alive():
             index = self.DYING_FRAME + self.dying // self.DYING_UPDATES
-        elif self.hurt:
-            index = self.HURT_FRAME
+        # Attacks show even while it's being shot, so players can see them coming
         elif 0 < self.attack < self.WINDUP_UPDATES:
             index = self.WINDUP_FRAME
         elif 0 < self.attack < self.WINDUP_UPDATES + self.BITE_UPDATES:
             index = self.BITE_FRAME
+        elif self.hurt:
+            index = self.HURT_FRAME
         else:
             index = int(self.anim) % self.WALK_FRAMES
         # Remains never change, so there's no need to rotate them every time
         if self.image_key != (index, self.angle):
             self.image_key = (index, self.angle)
-            self.image = pygame.transform.rotate(self.monsters.frames[index], self.angle)
+            self.image = pygame.transform.rotate(self.monsters.frames[self.KIND][index],
+                                                 self.angle)
         screen.blit(self.image, self.image.get_rect(center=self.pos))
+
+
+class Blob(Monster):
+    """A one-eyed blob that plods straight at you."""
+    KIND = "blob"
+    SHEET = BLOB_SHEET
+
+
+class Crab(Monster):
+    """A quick, fragile crab that scuttles from side to side as it closes in."""
+    KIND = "crab"
+    SHEET = CRAB_SHEET
+    HEALTH = 4
+    SPEED = 3
+    RADIUS = 24
+    BODY_RADIUS = 30
+    REACH = 56
+    BITE_REACH = 66
+    SCUTTLE_ANGLE = 50      # how far off a straight line it moves, in degrees
+    SCUTTLE_UPDATES = (25, 60)  # shortest and longest run to one side
+    CHARGE_DISTANCE = 110   # this close, it comes straight at you
+
+    def __init__(self, monsters, monster_id, x, y):
+        super().__init__(monsters, monster_id, x, y)
+        self.side = random.choice((-1, 1))
+        self.scuttle_wait = random.randint(*self.SCUTTLE_UPDATES)
+
+    def choose_direction(self, to_target):
+        direction = super().choose_direction(to_target)
+        if to_target.length() <= self.CHARGE_DISTANCE:
+            return direction
+        self.scuttle_wait -= 1
+        if self.scuttle_wait <= 0:
+            self.side = -self.side
+            self.scuttle_wait = random.randint(*self.SCUTTLE_UPDATES)
+        return direction.rotate(self.side * self.SCUTTLE_ANGLE)
+
+
+class Squiggle(Monster):
+    """A little one-eyed snake: fast and hard to hit, but weak."""
+    KIND = "squiggle"
+    SHEET = SQUIGGLE_SHEET
+    HEALTH = 2
+    SPEED = 3.5
+    PIXELS_PER_FRAME = 5
+    RADIUS = 16
+    BODY_RADIUS = 18
+    REACH = 44
+    BITE_REACH = 54
+    BITE_DAMAGE = 5
+    WEAVE_ANGLE = 40        # how far it swerves to each side, in degrees
+    WEAVE_UPDATES = 50      # how long a swerve left and right takes
+
+    def __init__(self, monsters, monster_id, x, y):
+        super().__init__(monsters, monster_id, x, y)
+        self.weave = random.randrange(self.WEAVE_UPDATES)
+
+    def choose_direction(self, to_target):
+        self.weave = (self.weave + 1) % self.WEAVE_UPDATES
+        swerve = math.sin(2 * math.pi * self.weave / self.WEAVE_UPDATES)
+        return super().choose_direction(to_target).rotate(swerve * self.WEAVE_ANGLE)
+
+
+class Bigfoot(Monster):
+    """A huge, slow sasquatch that pounds the ground with both fists.
+
+    The pound hurts everyone under or in front of it, not just its target.
+    """
+    KIND = "bigfoot"
+    SHEET = BIGFOOT_SHEET
+    HEALTH = 30
+    SPEED = 1.5
+    TURN_SPEED = 3
+    PIXELS_PER_FRAME = 10
+    RADIUS = 60
+    BODY_RADIUS = 72
+    HURT_UPDATES = 3        # barely flinches
+    DYING_UPDATES = 14
+    REACH = 98
+    POUND_REACH = 85        # how far in front the fists land
+    POUND_RADIUS = 45       # how close to them it hurts
+    BITE_DAMAGE = 30
+    WINDUP_UPDATES = 36
+    BITE_UPDATES = 18
+    ATTACK_UPDATES = 90
+    SPAWN_WEIGHT = 1
+    SPAWN_MARGIN = 130
+
+    def strike(self, soldiers, target):
+        forward = pygame.Vector2(1, 0).rotate(-self.angle)
+        for soldier in soldiers:
+            offset = pygame.Vector2(soldier.x, soldier.y) - self.pos
+            ahead = pygame.math.clamp(offset.dot(forward), 0, self.POUND_REACH)
+            if offset.distance_to(forward * ahead) <= self.POUND_RADIUS:
+                soldier.take_damage(self.BITE_DAMAGE)
 
 
 class Monsters:
@@ -488,9 +658,9 @@ class Monsters:
 
     Lives in the sprite list to get its updates, but has nothing to draw.
     """
+    KINDS = {kind.KIND: kind for kind in (Blob, Crab, Squiggle, Bigfoot)}
     SPAWN_INTERVAL = 180    # updates between new monsters
     MAX_ALIVE = 6
-    SPAWN_MARGIN = 50       # how far outside the window they start
     RANK_INTERVAL = 60      # updates between telling peers how old we are
     REMAINS_PER_MESSAGE = 8
 
@@ -506,10 +676,14 @@ class Monsters:
         self.spawned = 0
         self.next_remains = 0
 
-        sheet = pygame.image.load(MONSTER_SHEET).convert_alpha()
-        size = Monster.FRAME_SIZE
-        self.frames = [sheet.subsurface((x, 0, size, size))
-                       for x in range(0, sheet.get_width(), size)]
+        self.frames = {name: self.load_frames(kind.SHEET)
+                       for name, kind in self.KINDS.items()}
+
+    def load_frames(self, path):
+        sheet = pygame.image.load(path).convert_alpha()
+        size = sheet.get_height()   # frames are square
+        return [sheet.subsurface((x, 0, size, size))
+                for x in range(0, sheet.get_width(), size)]
 
     def host_id(self):
         return min(self.ranks.values())[1]
@@ -536,18 +710,20 @@ class Monsters:
 
     def spawn(self):
         width, height = pygame.display.get_surface().get_size()
-        margin = self.SPAWN_MARGIN
+        kinds = list(self.KINDS.values())
+        kind = random.choices(kinds, [k.SPAWN_WEIGHT for k in kinds])[0]
+        margin = kind.SPAWN_MARGIN
         x = random.uniform(0, width)
         y = random.uniform(0, height)
         x, y = random.choice([(-margin, y), (width + margin, y),
                               (x, -margin), (x, height + margin)])
         self.spawned += 1
-        monster = self.add(f"{self.node.id[:8]}-{self.spawned}", x, y)
+        monster = self.add(kind.KIND, f"{self.node.id[:8]}-{self.spawned}", x, y)
         # Start out facing the middle of the window
         monster.angle = math.degrees(math.atan2(y - height / 2, width / 2 - x)) % 360
 
-    def add(self, monster_id, x, y):
-        monster = Monster(self, monster_id, x, y)
+    def add(self, kind, monster_id, x, y):
+        monster = self.KINDS[kind](self, monster_id, x, y)
         self.monsters[monster_id] = monster
         self.sprites.append(monster)
         return monster
@@ -583,8 +759,9 @@ class Monsters:
                 self.clear()
             self.following = peer_id
         for message in data["monsters"]:
-            monster_id, x, y = message[:3]
-            monster = self.monsters.get(monster_id) or self.add(monster_id, x, y)
+            kind, monster_id, x, y = message[:4]
+            monster = (self.monsters.get(monster_id)
+                       or self.add(kind, monster_id, x, y))
             monster.follow_message(message)
 
     def peer_left(self, peer_id):
