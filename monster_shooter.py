@@ -2,7 +2,8 @@
 monster_shooter.py - a top-down shooter for everyone on the LAN.
 Requires pygame-ce:  pip install pygame-ce
 
-Everyone on the LAN who runs this shows up in the same arena.
+Everyone on the LAN who runs this shows up in the same arena, and fights the
+monsters that wander in.
 
     python monster_shooter.py --name alice
 
@@ -17,6 +18,9 @@ Networking model (built on lan_peers.py, stdlib only):
     position every update. Everyone else just draws a copy.
   * A shot is broadcast once, when it's fired. Bullets fly the same way
     everywhere, so every peer simulates its own copy.
+  * The peer that has been running longest is the host. It spawns and moves
+    the monsters and decides when they're hurt, and broadcasts the results.
+    Everyone keeps a copy, so the next-oldest peer takes over if it leaves.
 """
 
 import argparse
@@ -24,6 +28,7 @@ import getpass
 import math
 import os
 import random
+import time
 
 import pygame
 
@@ -36,6 +41,8 @@ NAME_COLOR = (235, 230, 215)
 GROUND_COLOR = (112, 100, 84)
 SOLDIER_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "assets", "soldier_walk.png")
+MONSTER_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "assets", "monster.png")
 
 # Impact art, in the chunky 16-color EGA style of Commander Keen
 PIXEL_SIZE = 3      # screen pixels per art pixel
@@ -105,8 +112,9 @@ class Soldier:
         self.anim = 0.0     # position in the walk cycle, in frames
 
     def add_bullet(self, x, y, angle):
-        # Goes first, so it's drawn under the gun and slides out of the barrel
-        self.sprites.insert(0, Bullet(self.sprites, x, y, angle))
+        # Goes just below the soldier, so it slides out from under the gun
+        self.sprites.insert(self.sprites.index(self),
+                            Bullet(self.sprites, x, y, angle))
 
     def draw(self, screen):
         frame = self.frames[int(self.anim) % self.FRAME_COUNT]
@@ -205,7 +213,7 @@ class RemotePlayer(Soldier):
             # Not shown until now, because we didn't know where they were
             if self not in self.sprites:
                 self.sprites.append(self)
-        elif kind == "shot":
+        elif kind == "shot" and self in self.sprites:
             self.add_bullet(data["x"], data["y"], data["angle"])
 
     def leave(self):
@@ -221,12 +229,13 @@ class RemotePlayer(Soldier):
         screen.blit(self.label, self.label.get_rect(center=center))
 
 
-class RemotePlayers:
-    """Adds, updates and removes the other players as network events arrive."""
+class Session:
+    """Passes network events on to the other players' soldiers and the monsters."""
 
-    def __init__(self, sprites, node):
+    def __init__(self, sprites, node, monsters):
         self.sprites = sprites
         self.node = node
+        self.monsters = monsters
         self.players = {}   # peer id -> RemotePlayer
 
     def handle_network(self):
@@ -238,13 +247,237 @@ class RemotePlayers:
                 continue    # a late message from someone who already left
             elif event.kind == "left":
                 self.players.pop(peer.id).leave()
+                self.monsters.peer_left(peer.id)
             elif event.kind == "message":
-                self.players[peer.id].handle_message(event.data or {})
+                data = event.data or {}
+                self.players[peer.id].handle_message(data)
+                self.monsters.handle_message(peer.id, data)
+
+
+class Monster:
+    """Chases the nearest player until it's shot dead, then lies there.
+
+    Only the host's copy thinks for itself; the others follow the host's
+    messages.
+    """
+    FRAME_SIZE = 96
+    WALK_FRAMES = 8         # then one hurt frame, two dying, and the remains
+    HURT_FRAME = 8
+    DYING_FRAME = 9
+    REMAINS_FRAME = 11
+    HEALTH = 6              # each bullet takes away Bullet.DAMAGE
+    SPEED = 2               # pixels per update
+    TURN_SPEED = 6          # degrees per update
+    PIXELS_PER_FRAME = 6    # distance walked per animation frame
+    RADIUS = 22             # how close a bullet has to come to hit
+    REACH = 44              # stops this far from a player
+    HURT_UPDATES = 6        # how long the hurt frame shows
+    DYING_UPDATES = 8       # how long each dying frame shows
+
+    def __init__(self, monsters, monster_id, x, y):
+        self.monsters = monsters
+        self.sprites = monsters.sprites
+        self.id = monster_id
+        self.pos = pygame.Vector2(x, y)
+        self.angle = 0      # degrees, counterclockwise; 0 faces right
+        self.health = self.HEALTH
+        self.anim = 0.0     # position in the walk cycle, in frames
+        self.dying = 0      # updates since it died
+        self.hurt = 0       # updates left to show the hurt frame
+        self.image = None   # the rotated frame, kept until it changes
+        self.image_key = None
+
+    def is_alive(self):
+        return self.health > 0
+
+    def is_remains(self):
+        return self.dying >= 2 * self.DYING_UPDATES
+
+    def hit(self, damage):
+        self.hurt = self.HURT_UPDATES
+        if self.monsters.is_host():
+            self.set_health(self.health - damage)
+
+    def set_health(self, health):
+        was_alive = self.is_alive()
+        self.health = max(0, health)
+        if was_alive and not self.is_alive():
+            # Everything else is drawn on top of the dead
+            self.sprites.remove(self)
+            self.sprites.insert(0, self)
+
+    def update(self):
+        self.hurt = max(0, self.hurt - 1)
+        if not self.monsters.is_host():
+            return
+        if self.is_alive():
+            self.chase()
+        elif not self.is_remains():
+            self.dying += 1
+
+    def chase(self):
+        soldiers = [s for s in self.sprites if isinstance(s, Soldier)]
+        if not soldiers:
+            return
+        target = min(soldiers, key=lambda s: self.pos.distance_to((s.x, s.y)))
+        to_target = pygame.Vector2(target.x, target.y) - self.pos
+        if to_target:
+            heading = math.degrees(math.atan2(-to_target.y, to_target.x))
+            turn = (heading - self.angle + 180) % 360 - 180     # the short way
+            turn = pygame.math.clamp(turn, -self.TURN_SPEED, self.TURN_SPEED)
+            self.angle = (self.angle + turn) % 360
+        if to_target.length() <= self.REACH:
+            return
+
+        # Head for the player, but lean away from monsters that are too close
+        move = to_target.normalize()
+        for other in self.monsters.monsters.values():
+            away = self.pos - other.pos
+            if other is not self and other.is_alive() and 0 < away.length() < 2 * self.RADIUS:
+                move += away.normalize() * (1 - away.length() / (2 * self.RADIUS))
+        if move.length() > 1:
+            move.normalize_ip()
+        move *= self.SPEED
+        self.pos += move
+        self.anim = (self.anim + move.length() / self.PIXELS_PER_FRAME) % self.WALK_FRAMES
+
+    def to_message(self):
+        return [self.id, round(self.pos.x, 1), round(self.pos.y, 1),
+                round(self.angle, 1), self.health, round(self.anim, 2), self.dying]
+
+    def follow_message(self, message):
+        _, x, y, self.angle, health, self.anim, self.dying = message
+        self.pos.update(x, y)
+        self.set_health(health)
+
+    def draw(self, screen):
+        if self.is_remains():
+            index = self.REMAINS_FRAME
+        elif not self.is_alive():
+            index = self.DYING_FRAME + self.dying // self.DYING_UPDATES
+        elif self.hurt:
+            index = self.HURT_FRAME
+        else:
+            index = int(self.anim) % self.WALK_FRAMES
+        # Remains never change, so there's no need to rotate them every time
+        if self.image_key != (index, self.angle):
+            self.image_key = (index, self.angle)
+            self.image = pygame.transform.rotate(self.monsters.frames[index], self.angle)
+        screen.blit(self.image, self.image.get_rect(center=self.pos))
+
+
+class Monsters:
+    """Runs the monsters if we're the host, or copies them from the host.
+
+    Lives in the sprite list to get its updates, but has nothing to draw.
+    """
+    SPAWN_INTERVAL = 180    # updates between new monsters
+    MAX_ALIVE = 6
+    SPAWN_MARGIN = 50       # how far outside the window they start
+    RANK_INTERVAL = 60      # updates between telling peers how old we are
+    REMAINS_PER_MESSAGE = 8
+
+    def __init__(self, sprites, node):
+        self.sprites = sprites
+        self.node = node
+        self.monsters = {}  # monster id -> Monster
+        self.ranks = {node.id: [time.time(), node.id]}  # the lowest is host
+        self.following = node.id    # the host our monsters came from
+        self.age = 0        # in updates
+        # Starting with a wait also gives us time to find an older game
+        self.spawn_wait = self.SPAWN_INTERVAL
+        self.spawned = 0
+        self.next_remains = 0
+
+        sheet = pygame.image.load(MONSTER_SHEET).convert_alpha()
+        size = Monster.FRAME_SIZE
+        self.frames = [sheet.subsurface((x, 0, size, size))
+                       for x in range(0, sheet.get_width(), size)]
+
+    def host_id(self):
+        return min(self.ranks.values())[1]
+
+    def is_host(self):
+        return self.host_id() == self.node.id
+
+    def update(self):
+        if self.age % self.RANK_INTERVAL == 0:
+            self.node.broadcast({"t": "rank", "rank": self.ranks[self.node.id]})
+        self.age += 1
+
+        if self.is_host():
+            self.following = self.node.id
+            alive = sum(m.is_alive() for m in self.monsters.values())
+            self.spawn_wait = max(0, self.spawn_wait - 1)
+            if self.spawn_wait == 0 and alive < self.MAX_ALIVE:
+                self.spawn()
+                self.spawn_wait = self.SPAWN_INTERVAL
+            self.send_monsters()
+
+    def draw(self, screen):
+        pass
+
+    def spawn(self):
+        width, height = pygame.display.get_surface().get_size()
+        margin = self.SPAWN_MARGIN
+        x = random.uniform(0, width)
+        y = random.uniform(0, height)
+        x, y = random.choice([(-margin, y), (width + margin, y),
+                              (x, -margin), (x, height + margin)])
+        self.spawned += 1
+        monster = self.add(f"{self.node.id[:8]}-{self.spawned}", x, y)
+        # Start out facing the middle of the window
+        monster.angle = math.degrees(math.atan2(y - height / 2, width / 2 - x)) % 360
+
+    def add(self, monster_id, x, y):
+        monster = Monster(self, monster_id, x, y)
+        self.monsters[monster_id] = monster
+        self.sprites.append(monster)
+        return monster
+
+    def clear(self):
+        for monster in self.monsters.values():
+            self.sprites.remove(monster)
+        self.monsters.clear()
+
+    def send_monsters(self):
+        # Remains pile up but never change, so send only a few at a time, in
+        # rotation. That keeps messages small, and new players still get all.
+        active = [m for m in self.monsters.values() if not m.is_remains()]
+        remains = [m for m in self.monsters.values() if m.is_remains()]
+        if self.next_remains >= len(remains):
+            self.next_remains = 0
+        end = self.next_remains + self.REMAINS_PER_MESSAGE
+        batch = active + remains[self.next_remains:end]
+        self.next_remains = end
+        self.node.broadcast({"t": "monsters", "rank": self.ranks[self.node.id],
+                             "monsters": [m.to_message() for m in batch]})
+
+    def handle_message(self, peer_id, data):
+        if "rank" in data:
+            self.ranks[peer_id] = data["rank"]
+        if data.get("t") != "monsters" or peer_id != self.host_id():
+            return
+
+        if self.following != peer_id:
+            # If the old host left, the new one carries on with the same
+            # monsters. If it's still here, we've met an older game: join that.
+            if self.following in self.ranks:
+                self.clear()
+            self.following = peer_id
+        for message in data["monsters"]:
+            monster_id, x, y = message[:3]
+            monster = self.monsters.get(monster_id) or self.add(monster_id, x, y)
+            monster.follow_message(message)
+
+    def peer_left(self, peer_id):
+        self.ranks.pop(peer_id, None)
 
 
 class Bullet:
     """A phaser bolt: a glowing line with a white-hot core."""
     SPEED = 13              # pixels per update
+    DAMAGE = 1              # health taken from a monster
     LENGTH = 32             # a bit shorter than the soldier's gun
     CORE_RADIUS = 1.5
     GLOW_RADIUS = 9
@@ -282,6 +515,13 @@ class Bullet:
     def update(self):
         self.pos += self.direction * self.SPEED
 
+        for monster in self.sprites:
+            if isinstance(monster, Monster) and monster.is_alive() and self.touches(monster):
+                monster.hit(self.DAMAGE)
+                self.sprites.remove(self)
+                self.sprites.append(Zap(self.sprites, *self.pos))
+                return
+
         # Zap against the edge of the window
         width, height = pygame.display.get_surface().get_size()
         x = pygame.math.clamp(self.pos.x, 0, width)
@@ -289,6 +529,13 @@ class Bullet:
         if (x, y) != (self.pos.x, self.pos.y):
             self.sprites.remove(self)
             self.sprites.append(Zap(self.sprites, x, y))
+
+    def touches(self, monster):
+        # Measure from the closest point along the bolt, not just its tip
+        behind_tip = (self.pos - monster.pos).dot(self.direction)
+        behind_tip = pygame.math.clamp(behind_tip, 0, self.LENGTH)
+        closest = self.pos - self.direction * behind_tip
+        return closest.distance_to(monster.pos) < monster.RADIUS
 
     def draw(self, screen):
         center = self.pos - self.direction * (self.LENGTH / 2)
@@ -333,7 +580,9 @@ def main():
     node = LanNode(args.name, app_id=APP_ID).start()
     sprites = []    # drawn in order, so later sprites appear on top
     sprites.append(Player(sprites, node))
-    remote_players = RemotePlayers(sprites, node)
+    monsters = Monsters(sprites, node)
+    sprites.append(monsters)
+    session = Session(sprites, node, monsters)
 
     try:
         running = True
@@ -344,7 +593,7 @@ def main():
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                     running = False
 
-            remote_players.handle_network()
+            session.handle_network()
 
             # Loop over a copy, since updates can add and remove sprites
             for sprite in list(sprites):
