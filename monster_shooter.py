@@ -17,7 +17,8 @@ Networking model (built on lan_peers.py, stdlib only):
   * Each player is authoritative for its own soldier and broadcasts its
     position and health every update. Everyone else just draws a copy.
   * A shot is broadcast once, when it's fired. Bullets fly the same way
-    everywhere, so every peer simulates its own copy.
+    everywhere, so every peer simulates its own copy. Players can shoot each
+    other: whoever is hit takes off their own health.
   * The peer that has been running longest is the host. It spawns and moves
     the monsters and decides when they're hurt, and broadcasts the results.
     When a monster bites, the host tells the bitten player, who loses health.
@@ -124,6 +125,7 @@ class Soldier:
     FRAME_SIZE = 96         # each frame of the spritesheet is 96x96
     FRAME_COUNT = 8         # in the walk cycle; the fallen frame comes after
     HEALTH = 100
+    HIT_RADIUS = 22         # how close a bullet has to come to hit
     BODY_RADIUS = 24        # keeps players and monsters from overlapping
     HURT_UPDATES = 8        # how long a hurt soldier flashes red
     BAR_SIZE = (40, 5)
@@ -161,7 +163,7 @@ class Soldier:
     def add_bullet(self, x, y, angle):
         # Goes just below the soldier, so it slides out from under the gun
         self.sprites.insert(self.sprites.index(self),
-                            Bullet(self.sprites, x, y, angle))
+                            Bullet(self.sprites, x, y, angle, self))
 
     def draw(self, screen):
         if self.is_alive():
@@ -222,6 +224,9 @@ class Player(Soldier):
             self.set_health(self.health - damage)
             if not self.is_alive():
                 self.respawn_wait = self.RESPAWN_UPDATES
+
+    def hit(self, bullet):
+        self.take_damage(bullet.PLAYER_DAMAGE)
 
     def respawn(self):
         self.x, self.y = self.find_start()
@@ -338,6 +343,9 @@ class RemotePlayer(Soldier):
         elif kind == "shot" and self in self.sprites:
             self.add_bullet(data["x"], data["y"], data["angle"])
 
+    def hit(self, bullet):
+        pass    # their own computer sees the hit too, and takes off the health
+
     def take_damage(self, damage):
         # Their health is theirs to change; we'll see it in their next state
         self.node.send(self.peer_id, {"t": "bite", "damage": damage})
@@ -399,7 +407,7 @@ class Monster:
     SPEED = 2               # pixels per update
     TURN_SPEED = 6          # degrees per update
     PIXELS_PER_FRAME = 6    # distance walked per animation frame
-    RADIUS = 22             # how close a bullet has to come to hit
+    HIT_RADIUS = 22         # how close a bullet has to come to hit
     BODY_RADIUS = 26        # keeps players and monsters from overlapping
     # REACH has to be more than both body radiuses, or it never gets to attack
     REACH = 52              # stops this far from a player, and attacks
@@ -436,10 +444,10 @@ class Monster:
     def is_remains(self):
         return self.dying >= 2 * self.DYING_UPDATES
 
-    def hit(self, damage):
+    def hit(self, bullet):
         self.hurt = self.HURT_UPDATES
         if self.monsters.is_host():
-            self.set_health(self.health - damage)
+            self.set_health(self.health - bullet.DAMAGE)
 
     def set_health(self, health):
         was_alive = self.is_alive()
@@ -513,7 +521,7 @@ class Monster:
         move = self.choose_direction(to_target)
         for other in self.monsters.monsters.values():
             away = self.pos - other.pos
-            room = self.RADIUS + other.RADIUS
+            room = self.HIT_RADIUS + other.HIT_RADIUS
             if other is not self and other.is_alive() and 0 < away.length() < room:
                 move += away.normalize() * (1 - away.length() / room)
         if move.length() > 1:
@@ -570,7 +578,7 @@ class Crab(Monster):
     SHEET = CRAB_SHEET
     HEALTH = 4
     SPEED = 3
-    RADIUS = 24
+    HIT_RADIUS = 24
     BODY_RADIUS = 30
     REACH = 56
     BITE_REACH = 66
@@ -601,7 +609,7 @@ class Squiggle(Monster):
     HEALTH = 2
     SPEED = 3.5
     PIXELS_PER_FRAME = 5
-    RADIUS = 16
+    HIT_RADIUS = 16
     BODY_RADIUS = 18
     REACH = 44
     BITE_REACH = 54
@@ -630,7 +638,7 @@ class Bigfoot(Monster):
     SPEED = 1.5
     TURN_SPEED = 3
     PIXELS_PER_FRAME = 10
-    RADIUS = 60
+    HIT_RADIUS = 60
     BODY_RADIUS = 72
     HURT_UPDATES = 3        # barely flinches
     DYING_UPDATES = 14
@@ -772,14 +780,16 @@ class Bullet:
     """A phaser bolt: a glowing line with a white-hot core."""
     SPEED = 13              # pixels per update
     DAMAGE = 1              # health taken from a monster
+    PLAYER_DAMAGE = 5       # health taken from another player
     LENGTH = 32             # a bit shorter than the soldier's gun
     CORE_RADIUS = 1.5
     GLOW_RADIUS = 9
     GLOW_COLOR = (60, 150, 255)
     CORE_COLOR = (235, 255, 255)
 
-    def __init__(self, sprites, x, y, angle):
+    def __init__(self, sprites, x, y, angle, shooter=None):
         self.sprites = sprites
+        self.shooter = shooter      # can't be hit by their own shot
         self.pos = pygame.Vector2(x, y)     # the front tip of the bolt
         self.direction = pygame.Vector2(1, 0).rotate(-angle)
         self.image = self.make_image(angle)
@@ -809,12 +819,15 @@ class Bullet:
     def update(self):
         self.pos += self.direction * self.SPEED
 
-        for monster in self.sprites:
-            if isinstance(monster, Monster) and monster.is_alive() and self.touches(monster):
-                monster.hit(self.DAMAGE)
-                self.sprites.remove(self)
-                self.sprites.append(Zap(self.sprites, *self.pos))
-                return
+        targets = [s for s in self.sprites if is_solid(s)
+                   and s is not self.shooter and self.touches(s)]
+        if targets:
+            # If it reaches several at once, the nearest one stops it
+            target = min(targets, key=lambda s: s.get_pos().dot(self.direction))
+            target.hit(self)
+            self.sprites.remove(self)
+            self.sprites.append(Zap(self.sprites, *self.pos))
+            return
 
         # Zap against the edge of the window
         width, height = pygame.display.get_surface().get_size()
@@ -824,12 +837,13 @@ class Bullet:
             self.sprites.remove(self)
             self.sprites.append(Zap(self.sprites, x, y))
 
-    def touches(self, monster):
+    def touches(self, target):
         # Measure from the closest point along the bolt, not just its tip
-        behind_tip = (self.pos - monster.pos).dot(self.direction)
+        pos = target.get_pos()
+        behind_tip = (self.pos - pos).dot(self.direction)
         behind_tip = pygame.math.clamp(behind_tip, 0, self.LENGTH)
         closest = self.pos - self.direction * behind_tip
-        return closest.distance_to(monster.pos) < monster.RADIUS
+        return closest.distance_to(pos) < target.HIT_RADIUS
 
     def draw(self, screen):
         center = self.pos - self.direction * (self.LENGTH / 2)
