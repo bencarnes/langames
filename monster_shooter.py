@@ -45,6 +45,7 @@ BAR_GOOD = (104, 134, 74)
 BAR_LOW = (164, 62, 44)
 GROUND_IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "assets", "ground.png")
+DIRT_COLOR = (82, 80, 79)       # about the average color of the ground
 SOLDIER_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "assets", "soldier_walk.png")
 BLOB_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -672,6 +673,8 @@ class Monsters:
     MAX_ALIVE = 6
     RANK_INTERVAL = 60      # updates between telling peers how old we are
     REMAINS_PER_MESSAGE = 8
+    REMAINS_FADE = 0.55     # how far their colors shift to the dirt's, 0 to 1
+    REMAINS_ALPHA = 190     # out of 255
 
     def __init__(self, sprites, node):
         self.sprites = sprites
@@ -691,8 +694,20 @@ class Monsters:
     def load_frames(self, path):
         sheet = pygame.image.load(path).convert_alpha()
         size = sheet.get_height()   # frames are square
-        return [sheet.subsurface((x, 0, size, size))
-                for x in range(0, sheet.get_width(), size)]
+        frames = [sheet.subsurface((x, 0, size, size))
+                  for x in range(0, sheet.get_width(), size)]
+        self.fade_into_ground(frames[Monster.REMAINS_FRAME])
+        return frames
+
+    def fade_into_ground(self, image):
+        """Dull the remains, so live monsters stand out when they walk over."""
+        keep = 1 - self.REMAINS_FADE
+        dirt = [round(part * self.REMAINS_FADE) for part in DIRT_COLOR]
+        image.fill([round(255 * keep)] * 3, special_flags=pygame.BLEND_RGB_MULT)
+        image.fill(dirt, special_flags=pygame.BLEND_RGB_ADD)
+        # Let some of the ground's texture show through, too
+        image.fill((255, 255, 255, self.REMAINS_ALPHA),
+                   special_flags=pygame.BLEND_RGBA_MULT)
 
     def host_id(self):
         return min(self.ranks.values())[1]
