@@ -36,9 +36,13 @@ import pygame
 
 from lan_peers import LanNode
 
-APP_ID = "monster-shooter-lan-v1"
+# Change this whenever older copies of the game wouldn't work with this one, so
+# that they ignore each other
+APP_ID = "monster-shooter-lan-v2"
 
 FPS = 60
+# Has to be the same for everyone, and match the image from make_ground.py
+ARENA_SIZE = (1536, 864)
 NAME_COLOR = (235, 230, 215)
 BAR_BACK = (30, 27, 24)
 BAR_GOOD = (104, 134, 74)
@@ -897,10 +901,12 @@ def main():
 
     pygame.init()
 
-    screen = pygame.display.set_mode((800, 600))
+    # Everyone shares the same arena, so scale it to fit whatever screen we have
+    screen = pygame.display.set_mode(ARENA_SIZE, pygame.FULLSCREEN | pygame.SCALED)
+    pygame.mouse.set_visible(False)
     pygame.display.set_caption(f"Monster Shooter - {args.name}")
     clock = pygame.time.Clock()
-    ground = pygame.image.load(GROUND_IMAGE).convert()  # fills the window
+    ground = pygame.image.load(GROUND_IMAGE).convert()  # fills the arena
 
     node = LanNode(args.name, app_id=APP_ID).start()
     sprites = []    # drawn in order, so later sprites appear on top

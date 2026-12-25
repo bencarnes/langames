@@ -1,7 +1,7 @@
 """Draws assets/ground.png: the grimy surface of an alien planet, seen from
 above, littered with the half-buried wreckage of some old outpost.
 
-It fills the whole window. Everything on it is flat and muted, since nothing
+It fills the whole arena. Everything on it is flat and muted, since nothing
 here blocks the way, and the soldiers and monsters have to stand out.
 
 Run `python make_ground.py` again after changing colors or shapes. Change SEED
@@ -17,7 +17,7 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                    "assets", "ground.png")
 
 PIXEL_SIZE = 2          # same as the monsters
-WIDTH, HEIGHT = 400, 300        # in art pixels; the window is 800x600
+WIDTH, HEIGHT = 768, 432        # in art pixels; the arena is 1536x864
 SEED = 7
 
 # Ashy dirt, from the low spots to the high ones
@@ -65,8 +65,9 @@ def layered_noise(rng, sizes):
 
 def craters(rng):
     """Shallow dents, as (x, y, radius)."""
-    spots = [(74, 70, 25), (318, 218, 31), (222, 40, 13), (128, 246, 17)]
-    for _ in range(16):
+    spots = [(104, 92, 27), (610, 318, 36), (398, 52, 15), (236, 338, 19),
+             (478, 226, 23), (716, 150, 17), (300, 176, 12)]
+    for _ in range(40):
         spots.append((rng.randrange(WIDTH), rng.randrange(HEIGHT),
                       rng.randint(3, 8)))
     return spots
@@ -119,7 +120,7 @@ def draw_crack(c, rng, x, y, angle, length, branches=True):
 
 
 def draw_pebbles(c, rng):
-    for _ in range(420):
+    for _ in range(1150):
         x, y = rng.randrange(WIDTH), rng.randrange(HEIGHT)
         c.set_at((x + 1, y + 1), CRACK)
         c.set_at((x, y), rng.choice(PEBBLES))
@@ -237,18 +238,24 @@ def draw_ground():
     rng = random.Random(SEED)
     c = pygame.Surface((WIDTH, HEIGHT))
     draw_dirt(c, rng)
-    for x, y, angle, length in ((0, 178, -0.2, 110), (400, 108, 2.8, 90),
-                                (188, 300, -1.3, 75), (150, 0, 1.2, 60)):
+    for x, y, angle, length in ((0, 250, -0.2, 130), (768, 210, 2.8, 110),
+                                (352, 432, -1.3, 95), (250, 0, 1.2, 80),
+                                (500, 120, 0.5, 70), (690, 432, -2.0, 60)):
         draw_crack(c, rng, x, y, angle, length)
-    cable(c, rng, 300, 72, 2.6, 150)
-    cable(c, rng, 62, 222, 0.3, 120)
-    bury(c, deck_plates(rng, 4, 3), 292, 20, rng, 0.42)
-    bury(c, deck_plates(rng, 3, 3), 12, 208, rng, 0.45)
-    bury(c, deck_plates(rng, 2, 1), 226, 262, rng, 0.45)
-    bury(c, hatch(rng), 176, 122, rng, 0.33)
-    draw_ooze(c, rng, 258, 172, 17)
-    draw_ooze(c, rng, 40, 132, 11)
-    draw_ooze(c, rng, 180, 214, 8)
+    cable(c, rng, 570, 80, 2.6, 190)
+    cable(c, rng, 100, 340, 0.3, 170)
+    cable(c, rng, 420, 300, 0.4, 130)
+    bury(c, deck_plates(rng, 5, 4), 560, 26, rng, 0.42)
+    bury(c, deck_plates(rng, 4, 3), 24, 310, rng, 0.45)
+    bury(c, deck_plates(rng, 3, 2), 440, 366, rng, 0.45)
+    bury(c, deck_plates(rng, 2, 2), 196, 40, rng, 0.45)
+    bury(c, hatch(rng), 356, 190, rng, 0.33)
+    bury(c, hatch(rng, 13), 706, 376, rng, 0.36)
+    draw_ooze(c, rng, 560, 214, 19)
+    draw_ooze(c, rng, 60, 200, 13)
+    draw_ooze(c, rng, 310, 290, 10)
+    draw_ooze(c, rng, 470, 100, 8)
+    draw_ooze(c, rng, 180, 240, 7)
     draw_pebbles(c, rng)
     return pygame.transform.scale_by(c, PIXEL_SIZE)
 
