@@ -38,7 +38,7 @@ from lan_peers import LanNode
 
 # Change this whenever older copies of the game wouldn't work with this one, so
 # that they ignore each other
-APP_ID = "monster-shooter-lan-v2"
+APP_ID = "monster-shooter-lan-v3"
 
 FPS = 60
 # Has to be the same for everyone, and match the image from make_ground.py
@@ -50,6 +50,8 @@ BAR_LOW = (164, 62, 44)
 GROUND_IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "assets", "ground.png")
 DIRT_COLOR = (82, 80, 79)       # about the average color of the ground
+SHIP_IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "assets", "spaceship.png")
 SOLDIER_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "assets", "soldier_walk.png")
 BLOB_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -124,6 +126,61 @@ def push_out(pos, radius, other_pos, other_radius):
 def is_solid(sprite):
     """Whether it blocks the way: living players and monsters do."""
     return isinstance(sprite, (Soldier, Monster)) and sprite.is_alive()
+
+
+class Ship:
+    """The crashed spaceship in the middle of the arena.
+
+    Its body blocks players, monsters and bullets. That's a line with a
+    thickness: every point within RADIUS of the line from TAIL to NOSE. The
+    wings and debris lie flat, so everyone can walk over them.
+    """
+    ANGLE = -18             # degrees, counterclockwise; 0 faces right
+    CENTER = pygame.Vector2(ARENA_SIZE) / 2
+    TAIL = CENTER + pygame.Vector2(-128, 0).rotate(-ANGLE)
+    NOSE = CENTER + pygame.Vector2(116, 0).rotate(-ANGLE)
+    RADIUS = 44
+
+    def __init__(self):
+        image = pygame.image.load(SHIP_IMAGE).convert_alpha()
+        self.image = pygame.transform.rotate(image, self.ANGLE)
+
+    @classmethod
+    def nearest(cls, pos):
+        """The closest point to pos on the line down the middle of the body."""
+        line = cls.NOSE - cls.TAIL
+        along = (pygame.Vector2(pos) - cls.TAIL).dot(line) / line.length_squared()
+        return cls.TAIL + line * pygame.math.clamp(along, 0, 1)
+
+    @classmethod
+    def push_out(cls, pos, radius):
+        return push_out(pos, radius, cls.nearest(pos), cls.RADIUS)
+
+    @classmethod
+    def touches(cls, pos):
+        return cls.nearest(pos).distance_to(pos) < cls.RADIUS
+
+    @classmethod
+    def way_around(cls, pos, to_target):
+        """Which way to walk: to_target, or along the ship if it's in the way."""
+        steps = math.ceil(to_target.length() / 20)
+        if not any(cls.touches(pos + to_target * (i / steps))
+                   for i in range(1, steps)):
+            return to_target
+        # Go around whichever side the target is closer to
+        from_center = pos - cls.CENTER
+        side = 90 if from_center.cross(pos + to_target - cls.CENTER) > 0 else -90
+        along = (pos - cls.nearest(pos)).rotate(side)
+        if not along:
+            return to_target
+        along.scale_to_length(to_target.length())
+        return along
+
+    def update(self):
+        pass
+
+    def draw(self, screen):
+        screen.blit(self.image, self.image.get_rect(center=self.CENTER))
 
 
 class Soldier:
@@ -299,7 +356,7 @@ class Player(Soldier):
             self.cooldown = self.FIRE_INTERVAL
 
     def stay_clear(self):
-        """Move out of walls, monsters and other players."""
+        """Move out of walls, the ship, monsters and other players."""
         width, height = pygame.display.get_surface().get_size()
         for _ in range(3):      # getting out of one can push us into another
             for other in self.sprites:
@@ -309,6 +366,9 @@ class Player(Soldier):
                                 other.get_pos(), other.BODY_RADIUS)
                 self.x += push.x
                 self.y += push.y
+            push = Ship.push_out((self.x, self.y), self.BODY_RADIUS)
+            self.x += push.x
+            self.y += push.y
             self.x = pygame.math.clamp(self.x, self.RADIUS, width - self.RADIUS)
             self.y = pygame.math.clamp(self.y, self.RADIUS, height - self.RADIUS)
 
@@ -480,6 +540,8 @@ class Monster:
                      key=lambda s: self.pos.distance_to((s.x, s.y)))
         if target:
             to_target = pygame.Vector2(target.x, target.y) - self.pos
+            if to_target.length() > self.REACH:
+                to_target = Ship.way_around(self.pos, to_target)
             self.turn_toward(to_target)
             if not self.attack:
                 if to_target.length() > self.REACH:
@@ -496,7 +558,7 @@ class Monster:
             self.attack = 0
 
     def stay_clear(self):
-        """Move out of other monsters and players."""
+        """Move out of other monsters, players and the ship."""
         for other in self.monsters.monsters.values():
             if other is not self and other.is_alive():
                 push = push_out(self.pos, self.BODY_RADIUS, other.pos, other.BODY_RADIUS)
@@ -510,6 +572,8 @@ class Monster:
             if isinstance(other, Soldier) and other.is_alive():
                 self.pos += push_out(self.pos, self.BODY_RADIUS,
                                      other.get_pos(), other.BODY_RADIUS)
+        # Except that nothing moves the ship
+        self.pos += Ship.push_out(self.pos, self.BODY_RADIUS)
 
     def strike(self, soldiers, target):
         if target and self.pos.distance_to((target.x, target.y)) <= self.BITE_REACH:
@@ -849,6 +913,11 @@ class Bullet:
             self.sprites.append(Zap(self.sprites, *self.pos))
             return
 
+        if Ship.touches(self.pos):
+            self.sprites.remove(self)
+            self.sprites.append(Zap(self.sprites, *self.pos))
+            return
+
         # Zap against the edge of the window
         width, height = pygame.display.get_surface().get_size()
         x = pygame.math.clamp(self.pos.x, 0, width)
@@ -909,7 +978,7 @@ def main():
     ground = pygame.image.load(GROUND_IMAGE).convert()  # fills the arena
 
     node = LanNode(args.name, app_id=APP_ID).start()
-    sprites = []    # drawn in order, so later sprites appear on top
+    sprites = [Ship()]  # drawn in order, so later sprites appear on top
     player = Player(sprites, node)
     sprites.append(player)
     monsters = Monsters(sprites, node)
