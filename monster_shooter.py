@@ -43,7 +43,8 @@ NAME_COLOR = (235, 230, 215)
 BAR_BACK = (30, 27, 24)
 BAR_GOOD = (104, 134, 74)
 BAR_LOW = (164, 62, 44)
-GROUND_COLOR = (112, 100, 84)
+GROUND_IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "assets", "ground.png")
 SOLDIER_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "assets", "soldier_walk.png")
 BLOB_SHEET = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -884,6 +885,7 @@ def main():
     screen = pygame.display.set_mode((800, 600))
     pygame.display.set_caption(f"Monster Shooter - {args.name}")
     clock = pygame.time.Clock()
+    ground = pygame.image.load(GROUND_IMAGE).convert()  # fills the window
 
     node = LanNode(args.name, app_id=APP_ID).start()
     sprites = []    # drawn in order, so later sprites appear on top
@@ -908,7 +910,7 @@ def main():
             for sprite in list(sprites):
                 sprite.update()
 
-            screen.fill(GROUND_COLOR)
+            screen.blit(ground, (0, 0))
             for sprite in sprites:
                 sprite.draw(screen)
             pygame.display.flip()
